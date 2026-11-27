@@ -1,0 +1,73 @@
+services:
+  database:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tribal_learning}
+      POSTGRES_USER: ${POSTGRES_USER:-tribal_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tribal_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tribal_learning}
+      POSTGRES_USER: ${POSTGRES_USER:-tribal_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tribal_password}
+    volumes:
+      - ./backend/migrations:/migrations:ro
+    command: ["sh", "-ec", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h database -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -v ON_ERROR_STOP=1 -f /migrations/000004_material_completions.up.sql"]
+    depends_on:
+      database:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: 8080
+      AUTH_DISABLED: ${AUTH_DISABLED:-true}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+      DATABASE_URL: postgres://${POSTGRES_USER:-tribal_user}:${POSTGRES_PASSWORD:-tribal_password}@database:5432/${POSTGRES_DB:-tribal_learning}?sslmode=disable
+      LOGTO_ISSUER: ${LOGTO_ISSUER:-}
+      LOGTO_AUDIENCE: ${LOGTO_AUDIENCE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+        NEXT_PUBLIC_AUTH_DISABLED: ${NEXT_PUBLIC_AUTH_DISABLED:-true}
+        NEXT_PUBLIC_LOGTO_ENDPOINT: ${NEXT_PUBLIC_LOGTO_ENDPOINT:-}
+        NEXT_PUBLIC_LOGTO_APP_ID: ${NEXT_PUBLIC_LOGTO_APP_ID:-}
+        NEXT_PUBLIC_LOGTO_API_RESOURCE: ${NEXT_PUBLIC_LOGTO_API_RESOURCE:-}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
